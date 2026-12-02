@@ -16,7 +16,7 @@
 | 🚫 Blocked    | 0     |
 
 **Total estimated time:** 100h (~12.5d)
-**Elapsed time:** 100h (all 10 phases complete; Phase 10 on branch `feature/snowflake-source`)
+**Elapsed time:** 100h (all 10 phases complete; Phase 10 merged to master 2026-12-02)
 **Remaining estimate:** 0h (build complete; remaining action is user-side Streamlit Cloud redeploy of `runs/`)
 
 ---
@@ -197,7 +197,7 @@
 
 ### Phase 10: Snowflake Data Source (opt-in extension)  ✅
 
-**Goal:** Read the pharma streams from Snowflake as an optional source, through the SAME validators, with snapshot lineage in the audit log, without changing the default keyless path, the dashboard, or the committed runs. Branch `feature/snowflake-source`. Details: `docs/SNOWFLAKE.md`.
+**Goal:** Read the pharma streams from Snowflake as an optional source, through the SAME validators, with snapshot lineage in the audit log, without changing the default keyless path, the dashboard, or the committed runs. Merged to master 2026-12-02. Details: `docs/SNOWFLAKE.md`.
 **Phase estimate:** 4.5h
 
 | # | Task | Status | Estimate | Started | Completed | Notes |
