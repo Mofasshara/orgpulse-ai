@@ -39,6 +39,44 @@ from orgpulse.pipeline.state import (
 _RESERVED_CAPA_FRAMES = frozenset({"DATA-QUALITY", "LINEAGE-RISK"})
 
 
+def _parsed_contiguous_dates(dates: pd.Series, what: str) -> pd.Series:
+    """Parse a date column and require a contiguous daily calendar (shared by every stream).
+
+    A warehouse source can hand back strings or datetime.date objects (valid -> parsed), but also
+    NaT/unparseable dates, or a calendar with a missing day from a partial load. A gap shortens
+    the series and shifts every baseline/recent window, so it is DATA_QUALITY, not a smaller
+    plausible series. Returns the parsed dates (same index). Raises ValueError on violation.
+    """
+    parsed = pd.to_datetime(dates, errors="coerce")
+    if len(parsed) == 0:
+        raise ValueError(f"{what}: no rows")
+    if parsed.isna().any():
+        raise ValueError(f"{what}: missing or unparseable dates")
+    unique_days = pd.Series(parsed.unique()).sort_values()
+    if len(unique_days) > 1 and (unique_days.diff().dropna() != pd.Timedelta(days=1)).any():
+        raise ValueError(f"{what}: date calendar has gaps (missing days)")
+    return parsed
+
+
+def validated_daily_stream(df: pd.DataFrame, value_col: str, what: str) -> np.ndarray:
+    """THE extractor for one-row-per-day streams (QC, supply): the shared contract every
+    consumer (run, tick, any data source) goes through.
+
+    Requires: the date and value columns exist; every date parses; exactly ONE row per day (a
+    double-loaded table would otherwise double-weight days); a contiguous calendar. Rows are put
+    in DATE order before the series is returned -- row order is not data, and scoring a series
+    in arrival order is silently wrong. The VALUES are returned uncoerced: numeric/finite/domain
+    checks stay in the single shared series gate (kpi_series_reason).
+    """
+    if not isinstance(df, pd.DataFrame) or "date" not in df.columns or value_col not in df.columns:
+        raise ValueError(f"{what}: missing required columns")
+    dates = _parsed_contiguous_dates(df["date"], what)
+    if dates.duplicated().any():
+        raise ValueError(f"{what}: more than one row for a day (duplicate load?)")
+    order = np.argsort(dates.to_numpy(), kind="stable")
+    return df[value_col].to_numpy()[order]
+
+
 def validated_clinical_daily(df: pd.DataFrame) -> pd.DataFrame:
     """Validate RAW clinical rows before aggregating to a daily series — the single builder
     used by BOTH detection and forecasting. Aggregation hides per-row corruption (a negative
@@ -53,8 +91,17 @@ def validated_clinical_daily(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("clinical frame missing required columns")
     if df["date"].isna().any():
         raise ValueError("clinical frame has missing/NaT dates")
-    if "site_id" in df.columns and df.duplicated(["date", "site_id"]).any():
-        raise ValueError("duplicate (date, site_id) clinical records")
+    # Parse + contiguous calendar (a whole missing day is a gap, not a shorter valid series).
+    dates = _parsed_contiguous_dates(df["date"], "clinical")
+    df = df.assign(date=dates)
+    if "site_id" in df.columns:
+        if df.duplicated(["date", "site_id"]).any():
+            raise ValueError("duplicate (date, site_id) clinical records")
+        # COMPLETE (date x site) grid: a partial load that dropped ONE site's row for a day would
+        # otherwise sum to a smaller, valid-looking daily total (a missing dimension row is not a
+        # zero). With duplicates already rejected, completeness == rows == days x sites.
+        if len(df) != df["date"].nunique() * df["site_id"].nunique():
+            raise ValueError("incomplete clinical grid: a site is missing a row for at least one day")
     # Coerce to numeric and AGGREGATE THE COERCED VALUES — not the raw column. A string dtype
     # column would otherwise be "summed" by pandas via concatenation ("1"×8 → "11111111"),
     # a wrong-dtype fail-open. Non-numeric strings coerce to NaN (→ more NaN than the original

@@ -351,6 +351,52 @@ free to host, interactive enough."
   reproducible: `scripts/seed_runs.py` regenerates the exact same run history
   byte-for-byte.
 
+## Part 4 — The Data Platform Extension (Phase 10)
+
+### Snowflake — the cloud data warehouse as an optional source
+
+**What it is**
+Snowflake is a **cloud data warehouse**: a managed SQL database built for analytics, where
+storage and compute are separate. Data sits in tables, and you pay for compute ("warehouses",
+which are just clusters that run your queries) only while a query runs. It's one of the most
+common enterprise data platforms in pharma, alongside Databricks and Palantir Foundry.
+
+**The problem it solves**
+Real pharma data does not come from a Python generator. It lives in a governed warehouse that
+other teams load. OrgPulse needed to prove it can read from one without lowering its guarantee
+that bad data never reads as OK. A warehouse can hand back rows in any order, a table loaded
+twice, a day missing after a partial load, or a missing table.
+
+**How it works**
+1. `orgpulse snowflake-load` writes the generated streams into three typed tables
+   (`CLINICAL`, `QC`, `SUPPLY`). It can optionally inject a realistic failure (`--scenario`).
+2. `orgpulse run --source snowflake` connects with a **key pair** (no password), reads the
+   current timestamp once, then reads every table **as of that instant** using **Time Travel**
+   (`AT(TIMESTAMP => …)`). All three streams therefore come from one consistent moment.
+3. The loader only renames columns to lowercase and parses dates. Every value then goes
+   through the **same validators** as generated data. Any failure removes only the affected
+   stream, and those KPIs become DATA_QUALITY.
+4. The audit log records the snapshot time, each query id, the SQL hash and the row counts.
+
+**Why we chose it for this project**
+The target role names Snowflake. Alternatives: (1) **Postgres**, which is simpler but not what
+enterprise analytics teams use; (2) **Databricks**, already covered in other projects. Snowflake
+also offers Time Travel, which makes a "single consistent snapshot" a one-line SQL clause
+instead of a locking problem.
+
+**Key things to know**
+- **Normalize, don't clean.** A loader that "fixes" data becomes a second validator that drifts
+  from the first. All decisions stay at the engine's single chokepoint.
+- **Connecting a real source found real gaps.** Shuffled rows produced a spurious CRITICAL, and a
+  double load was scored normally. The fix went into the shared extractor, so the generated path
+  and the autonomous tick are protected too.
+- **Key-pair auth with a `TYPE = SERVICE` user** is the standard way for an app to log in to
+  Snowflake: no password, no MFA prompt, and the private key stays outside the repo.
+- **Cost control:** an XSMALL warehouse with `AUTO_SUSPEND = 60` plus a resource monitor caps
+  spend even if something loops.
+- **Limitation:** Time Travel retention is 1 day by default, so a snapshot can be re-read only
+  briefly. The audit hash still proves what was analysed.
+
 ---
 
 ## Key Terms Glossary

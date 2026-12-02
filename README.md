@@ -99,7 +99,7 @@ cross-cutting concern rather than a disclaimer bolted on at the end.
 
 Python 3.11 · uv · LangGraph (analysis DAG) · Prophet (forecasting) · scikit-learn ·
 Anthropic Claude (reasoning, optional) · Hermes (autonomy/scheduling) · Streamlit + Plotly
-(dashboard) · stdlib hashlib (audit chain).
+(dashboard) · stdlib hashlib (audit chain) · Snowflake (optional warehouse source, key-pair auth).
 
 ## Repository map
 
@@ -114,14 +114,24 @@ Anthropic Claude (reasoning, optional) · Hermes (autonomy/scheduling) · Stream
 | `src/orgpulse/governance/` | Hash-chained audit log + EU AI Act self-classification |
 | `src/orgpulse/agent/` | Cross-run baseline memory + the autonomous `run_tick` loop |
 | `hermes/` | 3× domain `SKILL.md` + cron runbook (split-plane) |
+| `src/orgpulse/sources/` | Optional Snowflake source: single-snapshot reads, per-stream fail-closed, lineage into the audit log ([docs/SNOWFLAKE.md](docs/SNOWFLAKE.md)) |
 | `streamlit_app/` | Self-contained dashboard (reads `runs/`, no heavy deps) |
 | `runs/` | Committed demo run history (so the deployed dashboard is populated on first load) |
 | `docs/` | Architecture, case study, EU AI Act classification, specs & plans |
 
+## Optional: Snowflake source
+
+OrgPulse can read the same pharma streams from Snowflake instead of generating them
+(`uv sync --extra snowflake`, then `orgpulse snowflake-load` and `orgpulse run --source snowflake`).
+On clean data the result is identical to the generated path, including the input-data hash.
+Injected warehouse failures (a double load, a partial load, an impossible value, a missing table)
+each become DATA_QUALITY, never a false all-clear. Design decisions, measured results and
+limitations are in [docs/SNOWFLAKE.md](docs/SNOWFLAKE.md).
+
 ## Tests
 
 ```bash
-uv run pytest -q      # 334 passing
+uv run pytest -q      # 376 passing
 ```
 
 Keyless and offline: no test needs `ANTHROPIC_API_KEY` or network access. The suite was

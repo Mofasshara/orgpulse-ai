@@ -35,10 +35,14 @@ def _extract(streams: dict, kpi: str):
     # avoids a module-load cycle once the pipeline imports this domain.
     if kpi == "daily_enrollment":
         return _hero_frame(streams)["y"].to_numpy()
+    # QC and supply are one-row-per-day streams: go through the shared daily-stream contract
+    # (parseable, unique, contiguous dates; date-ordered) so a warehouse-sourced frame that is
+    # unordered, double-loaded, or gapped is DATA_QUALITY or correctly ordered -- never mis-scored.
+    from orgpulse.pipeline.nodes import validated_daily_stream
     if kpi in ("pass_rate", "calibration_offset"):
-        return streams["qc"][kpi].to_numpy()
+        return validated_daily_stream(streams["qc"], kpi, "qc")
     if kpi == "lead_time_days":
-        return streams["supply"]["lead_time_days"].to_numpy()
+        return validated_daily_stream(streams["supply"], "lead_time_days", "supply")
     raise KeyError(f"unknown pharma KPI: {kpi}")
 
 

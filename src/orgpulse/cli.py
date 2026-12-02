@@ -49,11 +49,31 @@ def generate(
         typer.echo(f"wrote {name}: {p}")
 
 
-def write_run(out: Path, days: int, seed: int, offline: bool):
-    """Generate the three streams, run the analysis DAG, and write findings.json + report.md.
+SOURCES = ("generated", "snowflake")
+
+
+def _default_snowflake_loader():
+    """Build the zero-arg Snowflake loader from env config. Raises ValueError if not configured
+    (a missing account is an OPERATOR configuration error, not data: nothing is written)."""
+    from orgpulse.sources.snowflake import SnowflakeSourceConfig, load_pharma_streams
+
+    cfg = SnowflakeSourceConfig.from_env()
+    return lambda: load_pharma_streams(cfg)
+
+
+def write_run(out: Path, days: int, seed: int, offline: bool, source: str = "generated", loader=None):
+    """Acquire the three streams, run the analysis DAG, and write findings.json + report.md.
+
+    ``source="generated"`` (default): deterministic synthetic streams from ``days``/``seed``.
+    ``source="snowflake"``: streams come from ``loader()`` -> (streams, lineage). The streams go
+    through exactly the same pipeline and validators; the loader's lineage block (snapshot,
+    tables, query ids, errors) is recorded in the audit run entry, and seed/days are recorded as
+    None because they did not determine the data.
 
     Returns the Findings object. Offline (keyless) by default.
     """
+    if source not in SOURCES:
+        raise ValueError(f"unknown source {source!r}; expected one of {SOURCES}")
     if days < 1:
         raise ValueError("days must be >= 1")
     import hashlib
@@ -66,10 +86,18 @@ def write_run(out: Path, days: int, seed: int, offline: bool):
 
     out.mkdir(parents=True, exist_ok=True)
     start = date(2026, 1, 1)
-    clinical = generate_clinical(start, days, make_rng(seed))
-    qc = generate_qc(start, days, make_rng(seed + 1))
-    supply = generate_supply(start, days, make_rng(seed + 2))
-    findings = run_pipeline({"clinical": clinical, "qc": qc, "supply": supply}, offline=offline)
+    source_lineage = None
+    if source == "generated":
+        streams = {
+            "clinical": generate_clinical(start, days, make_rng(seed)),
+            "qc": generate_qc(start, days, make_rng(seed + 1)),
+            "supply": generate_supply(start, days, make_rng(seed + 2)),
+        }
+    else:
+        if loader is None:
+            raise ValueError("source='snowflake' requires a loader")
+        streams, source_lineage = loader()
+    findings = run_pipeline(streams, offline=offline)
 
     findings_json = json.dumps(findings.to_json_dict(), indent=2, allow_nan=False)
     report_text = render_report(findings)
@@ -84,8 +112,10 @@ def write_run(out: Path, days: int, seed: int, offline: bool):
     findings_hash = hashlib.sha256(findings_json.encode("utf-8")).hexdigest()
     report_hash = hashlib.sha256(report_text.encode("utf-8")).hexdigest()
     try:
+        # Fixed stream order; a stream the source failed to deliver contributes nothing (which
+        # streams were present is recorded in the source lineage block).
         input_data_hash = hashlib.sha256(
-            (clinical.to_csv(index=False) + qc.to_csv(index=False) + supply.to_csv(index=False)).encode("utf-8")
+            "".join(streams[k].to_csv(index=False) for k in ("clinical", "qc", "supply") if k in streams).encode("utf-8")
         ).hexdigest()
     except (ValueError, TypeError, OverflowError, UnicodeError) as exc:
         raise ValueError(f"generated input data cannot be hashed for lineage (corrupt/out-of-range values): {exc}") from exc
@@ -94,16 +124,17 @@ def write_run(out: Path, days: int, seed: int, offline: bool):
     # bind to the freshly-overwritten findings.json (breaking verify_run).
     (out / "audit.jsonl").unlink(missing_ok=True)
     audit = HashChainedAuditLog(out / "audit.jsonl")
-    audit.append(
-        "run",
-        {
-            "overall_severity": findings.overall_severity, "alert": findings.alert,
-            "generated_at": findings.generated_at, "model": model, "offline": offline,
-            "findings_hash": findings_hash, "report_hash": report_hash,
-            "input_data_hash": input_data_hash, "seed": seed, "days": days,
-        },
-        trace_id=findings.run_id, timestamp=findings.generated_at,
-    )
+    run_payload = {
+        "overall_severity": findings.overall_severity, "alert": findings.alert,
+        "generated_at": findings.generated_at, "model": model, "offline": offline,
+        "findings_hash": findings_hash, "report_hash": report_hash,
+        "input_data_hash": input_data_hash, "seed": seed, "days": days,
+    }
+    if source != "generated":
+        # The generated-path payload is left byte-for-byte as before; only an external source
+        # adds its lineage block, and seed/days are None because they did not produce the data.
+        run_payload.update({"seed": None, "days": None, "source": source_lineage})
+    audit.append("run", run_payload, trace_id=findings.run_id, timestamp=findings.generated_at)
     for i, rec in enumerate(findings.recommendations):
         audit.append(
             "recommendation",
@@ -121,12 +152,58 @@ def run(
         True, "--offline/--online",
         help="Offline deterministic LLM stub (keyless, default) vs Claude via API key",
     ),
-    out: str = typer.Option("runs/latest", help="Output directory for findings.json + report.md"),
+    out: str = typer.Option(None, help="Output directory (default: runs/latest, or runs/snowflake-latest for --source snowflake)"),
+    source: str = typer.Option("generated", help="Data source: 'generated' (keyless default) or 'snowflake' (opt-in)"),
 ) -> None:
     """Run the analysis DAG end-to-end and write findings.json + report.md."""
-    findings = write_run(out=Path(out), days=days, seed=seed, offline=offline)
+    if source not in SOURCES:
+        raise typer.BadParameter(f"must be one of {SOURCES}", param_hint="--source")
+    loader = None
+    if source == "snowflake":
+        try:
+            loader = _default_snowflake_loader()
+        except ValueError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+    # Snowflake runs never overwrite the committed, dashboard-served runs/latest by default.
+    out = out or ("runs/snowflake-latest" if source == "snowflake" else "runs/latest")
+    findings = write_run(out=Path(out), days=days, seed=seed, offline=offline, source=source, loader=loader)
     typer.echo(f"overall severity: {findings.overall_severity}   alert: {findings.alert}")
     typer.echo(f"wrote {out}/findings.json and {out}/report.md")
+    if source == "snowflake":
+        from orgpulse.governance.audit import HashChainedAuditLog
+
+        errors = HashChainedAuditLog(Path(out) / "audit.jsonl").entries()[0].payload["source"]["errors"]
+        if errors:
+            # The governed DATA_QUALITY record IS written; a non-zero exit lets a scheduler alert.
+            for k, v in errors.items():
+                typer.echo(f"source error [{k}]: {v}", err=True)
+            raise typer.Exit(code=2)
+
+
+@app.command("snowflake-load")
+def snowflake_load(
+    days: int = typer.Option(260, min=1, help="Days of data to generate and load (match `run --days`)"),
+    seed: int = typer.Option(42, help="Random seed (match `run --seed`)"),
+    scenario: str = typer.Option("clean", help="clean | duplicate-qc-load | drop-site-row | negative-enrollment | missing-supply-table"),
+) -> None:
+    """Load the generated pharma streams into Snowflake (opt-in; needs ORGPULSE_SF_ACCOUNT).
+    Non-clean scenarios inject a realistic warehouse failure to demonstrate fail-safe behaviour."""
+    from orgpulse.domains.pharma import PHARMA
+    from orgpulse.sources.snowflake import SCENARIOS, SnowflakeSourceConfig, apply_scenario, write_pharma_tables
+
+    if scenario not in SCENARIOS:
+        raise typer.BadParameter(f"must be one of {SCENARIOS}", param_hint="--scenario")
+    try:
+        cfg = SnowflakeSourceConfig.from_env()
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    streams = apply_scenario(PHARMA.generate(date(2026, 1, 1), days, seed), scenario)
+    written = write_pharma_tables(cfg, streams)
+    for name, n in written.items():
+        typer.echo(f"loaded {name}: {n} rows -> {cfg.database}.{cfg.schema}")
+    typer.echo(f"scenario: {scenario}")
 
 
 @app.command()

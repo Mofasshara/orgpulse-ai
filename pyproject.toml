@@ -24,6 +24,10 @@ dashboard = [
     "plotly>=5.20",
     "streamlit>=1.50",
 ]
+# Opt-in warehouse source (`orgpulse run --source snowflake`). Not needed for the default keyless path.
+snowflake = [
+    "snowflake-connector-python>=3.12",
+]
 
 [build-system]
 requires = ["hatchling"]

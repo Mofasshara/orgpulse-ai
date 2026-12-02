@@ -10,13 +10,13 @@
 
 | Status       | Count |
 |--------------|-------|
-| ✅ Done       | 54    |
+| ✅ Done       | 59    |
 | 🔄 In Progress | 0   |
 | ⏳ Pending    | 0     |
 | 🚫 Blocked    | 0     |
 
-**Total estimated time:** 95.5h (~11.9d)
-**Elapsed time:** 95.5h (all 9 phases complete)
+**Total estimated time:** 100h (~12.5d)
+**Elapsed time:** 100h (all 10 phases complete; Phase 10 on branch `feature/snowflake-source`)
 **Remaining estimate:** 0h (build complete; remaining action is user-side Streamlit Cloud redeploy of `runs/`)
 
 ---
@@ -37,6 +37,7 @@
 | Hermes 0.19.1 | Autonomic loop: cron, baseline memory, tool orchestration | Phase 6 |
 | Streamlit | Dashboard (split-plane presentation) | Phase 7 |
 | Docker | Containerisation | Phase 7 |
+| Snowflake (snowflake-connector-python, optional extra) | Opt-in warehouse data source; key-pair auth, Time Travel snapshot reads | Phase 10 |
 
 ---
 
@@ -194,6 +195,19 @@
 | 9 | Seeded clean/degraded lineage demo pair + audit input-hash regression test | ✅ Done | 1h | 2026-11-06 18:55 | 2026-11-06 19:00 | `runs/` re-seeded (7 ticks); `source_tier` confirmed to change `input_data_hash` |
 | 10 | Honest docs (CASE_STUDY, ARCHITECTURE, README) + roadmap close-out | ✅ Done | 1h | 2026-11-06 19:00 | 2026-11-06 19:05 | |
 
+### Phase 10: Snowflake Data Source (opt-in extension)  ✅
+
+**Goal:** Read the pharma streams from Snowflake as an optional source, through the SAME validators, with snapshot lineage in the audit log, without changing the default keyless path, the dashboard, or the committed runs. Branch `feature/snowflake-source`. Details: `docs/SNOWFLAKE.md`.
+**Phase estimate:** 4.5h
+
+| # | Task | Status | Estimate | Started | Completed | Notes |
+|---|------|--------|----------|---------|-----------|-------|
+| 1 | Strengthen the shared extraction contract (QC/supply: parseable, unique, contiguous, date-ordered; clinical: contiguous + complete date x site grid) | ✅ Done | 1h | 2026-12-02 01:12 | 2026-12-02 01:18 | Found by designing for warehouse input: double load / unordered rows (spurious CRITICAL) / partial load were scored normally |
+| 2 | `orgpulse.sources.snowflake`: single-snapshot Time Travel reads, explicit columns, per-stream fail-closed, lineage block | ✅ Done | 1.5h | 2026-12-02 01:18 | 2026-12-02 01:24 | Loader normalizes names/dates only; never cleans values |
+| 3 | CLI `run --source snowflake` (+ exit code 2 on source error) and `snowflake-load --scenario` | ✅ Done | 1h | 2026-12-02 01:24 | 2026-12-02 01:28 | Generated-path audit payload unchanged; Snowflake runs default to `runs/snowflake-latest` |
+| 4 | Live verification against trial account + mutation testing | ✅ Done | 0.5h | 2026-12-02 01:28 | 2026-12-02 01:35 | Clean run identical to generated (incl. input_data_hash); 4 corruption scenarios -> DATA_QUALITY; 10/10 mutants killed; committed runs/ byte-identical |
+| 5 | Docs (`docs/SNOWFLAKE.md`, README) with limitations | ✅ Done | 0.5h | 2026-12-02 01:35 | 2026-12-02 01:40 | 376 tests |
+
 ---
 
 ## Change Log
@@ -202,6 +216,7 @@
 
 | Date | Change | Reason | Impact | Original Plan |
 |------|--------|--------|--------|---------------|
+| 2026-12-02 01:40 | Added **Phase 10: Snowflake data source** (opt-in, on branch `feature/snowflake-source`) and strengthened the shared stream-extraction contract | Portfolio target needs demonstrable enterprise-data-platform experience (Snowflake); building for warehouse input exposed that ordering/duplicate/gap/partial-load properties were never validated because generators never violate them | New `src/orgpulse/sources/`, CLI `--source` + `snowflake-load`; `PHARMA.extract` now enforces the daily-stream contract on every path (run + tick); 334 -> 376 tests; default path, dashboard, committed runs unchanged | Plan ended at Phase 9 with the generator as the only data source |
 | 2026-11-14 | **Phase 9 external adversarial review (Codex round 1): 1 Critical + 2 Important + 3 Minor, all real, fixed on `fix/codex-genealogy-r1`, merged** | First outside adversarial pass on the genealogy-trust-layer feature, prompted deliberately once the phase shipped (matching this project's standing "ship, then get an external adversary to try to break it" discipline). Every finding verified against the live code before fixing, consistent with this repo's established process. (1) Critical: `forecast_node` trusted `domain.lineage_extract`'s return value with no check that it actually covered the history the forecast was fit on; reproduced with a lineage report containing a single record dated 1900-01-01, and separately with one silently missing the first 30 days, both earning full confidence on a forecast built from a history that genuinely contained degraded-provenance sites → fixed with a date-coverage binding check at the forecast_node chokepoint (any domain) plus a new pharma-specific regression test proving `lineage_extract` returns the clinical frame's own rows row-for-row (closing the "drops some records for an otherwise-covered day" case the coverage check alone can't catch generically); the residual limitation is now stated honestly on `Domain.lineage_extract`'s docstring and in CASE_STUDY.md rather than implied as a stronger guarantee than the engine can enforce for an arbitrary domain. (2) Important: the dashboard validator checked `tier_counts`' value TYPES but never its composition against `confidence`; reproduced `confidence=1.0` verifying successfully next to `tier_counts={"missing": 2080}`, an invented tier name, and empty `tier_counts` paired with full confidence → fixed with three checks matching the day-level-minimum-then-mean formula's actual mathematical guarantees. (3) Important: `paper_site_ids={nan}` and `{0.5}` both silently passed validation and produced an all-system_of_record (clean) scenario instead of the requested degraded one, since NaN and non-integral floats evade the range check vacuously → fixed by requiring real `int` site ids (bool rejected too) before range checking. (4) Minor: `lineage_confidence`'s own documented "never raises" contract could be broken by a nested/unhashable tier value, escaping only because `forecast_node`'s broad catch happened to contain it → wrapped the whole function body so the chokepoint is self-contained. (5) Minor: the dashboard's widening caption branched on `low_trust` instead of `widen_factor`, so a confidence just above the low-trust threshold (real widening, e.g. ×1.06) still said "No additional widening was needed" → extracted the caption into a new pure, unit-tested `streamlit_app/lineage_caption.py` and switched the branch condition. (6) Minor: an LLM-authored or offline-stub recommendation could itself claim `capa_frame="LINEAGE-RISK"`, colliding with the engine's own deterministic entry → reserved that sentinel (and `DATA-QUALITY`) from domain/LLM output. | 318→334 tests (16 new, all green); `docs/CASE_STUDY.md`'s "what this proves" claim narrowed from an unqualified "raw contributing records" to the actual, now date-coverage-bound guarantee, with the residual per-row-omission limitation stated as a threat model rather than implied away. | None of these were in the original Phase 9 plan's Review Focus list; this is new ground an external reviewer found after the feature's own final review (a fresh Opus subagent) had already passed it, confirming the project's standing lesson that internal review (even a genuinely independent fresh-context one) is weaker evidence than an external adversary actively trying to break the code. |
 | 2026-11-06 19:05 | **Phase 9, genealogy-aware forecast trust layer, closed out (all 10 tasks done)** | Built via TDD in-session per `docs/superpowers/plans/2026-11-06-genealogy-trust-layer.md`: a `SourceTier`-tagged clinical column feeds a single-chokepoint `lineage_confidence()` module; `forecast_node` publishes a separate lineage widening factor alongside the existing statistical calibration; `recommendation_node` forces an alert and a `LINEAGE-RISK` recommendation on low-trust hero lineage, independent of statistical severity; the dashboard validates the new block and a cross-field consistency rule; a seeded clean/degraded demo pair and a direct test prove `source_tier` changes the Article-12 `input_data_hash`. One real gap found during build: the dashboard's pre-existing alert-vs-severity check assumed alert was only ever a function of severity, which this feature breaks (lineage can now force an alert on a SAFE run): fixed the existing check's formula rather than leaving it to falsely reject honest degraded-lineage artifacts. Manually verified end-to-end in a live browser (Playwright, no project run-skill or chromium-cli existed yet). | 278→314 tests (36 new, all green); `runs/` re-seeded (7 ticks, the 7th is the degraded-lineage demo); docs (README/ARCHITECTURE/CASE_STUDY) updated honestly, including that the specific tier weights and widen-factor formula are illustrative, not empirically validated. | Plan scoped exactly 10 build tasks (plus this roadmap registration); all executed inline, no scope changes beyond two small corrections ledgered during execution (a test-fixture construction bug, and the pre-existing alert-check fix above). |
 | 2026-11-06 18:00 | **Added Phase 9, genealogy-aware forecast trust layer** | A hiring-manager conversation (Novartis, Global Clinical Supply) asked what the hardest part of making a forecasting solution like OrgPulse actually succeed is; the answer given was "data genealogy" (tracing where a record comes from and how trustworthy that lineage is). This phase operationalizes that answer as a demoable mechanism: an additive per-row provenance column feeds a confidence signal that is computed and consumed only at the existing forecast/recommendation chokepoints, never threaded through the tested detection internals. Architecture was presented as three alternatives and approved by the user before planning. | Adds 10 Pending tasks (9.5h) under a new Phase 9; scope is the hero KPI and clinical stream only, QC/supply streams and non-pharma domains are explicitly deferred. | The roadmap previously ended at Phase 8 (build complete, deploy-ready; only remaining action was user-side Streamlit Cloud deploy). |
