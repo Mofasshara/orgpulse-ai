@@ -135,5 +135,6 @@ uv run pytest -q      # 376 passing
 ```
 
 Keyless and offline: no test needs `ANTHROPIC_API_KEY` or network access. The suite was
-hardened through nine rounds of external adversarial review (the fifth forced a root-cause
-redesign of the fail-safe and audit-trust boundaries rather than another patch).
+hardened through ten rounds of external adversarial review (the fifth forced a root-cause
+redesign of the fail-safe and audit-trust boundaries rather than another patch; the tenth,
+on the genealogy-trust-layer feature, found and fixed a lineage-coverage binding gap).

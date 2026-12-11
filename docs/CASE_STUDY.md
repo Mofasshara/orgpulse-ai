@@ -73,8 +73,9 @@ prediction. The anomaly detector gets the same treatment: CUSUM thresholds are c
 documented ~1% in-control false-alarm rate *per window length* via a Monte-Carlo table, with a
 ≥60-sample baseline floor.
 
-That discipline was enforced, not assumed. The codebase went through **nine rounds of external
-adversarial review**, each of which found real defects — inert data corruptions, tests that
+That discipline was enforced, not assumed. Before the genealogy-trust layer existed, the core
+codebase went through **nine rounds of external adversarial review** (a tenth, on the lineage
+layer specifically, is covered below), each of which found real defects — inert data corruptions, tests that
 fired on the wrong signal, false-alarm calibration that collapsed on short baselines, fail-open
 SAFE paths, and impossible-value gaps — the last of which forced a root-cause redesign rather than
 another patch. The
@@ -140,6 +141,6 @@ not something the engine can verify for an arbitrary domain.
 | Data streams | 3 (clinical hero + QC + supply) |
 | Analysis DAG | 4 nodes (LangGraph) |
 | Forecast horizons | 30 / 60 / 90 days, 90% in-sample-calibrated interval |
-| Tests | 334, keyless & offline |
-| External adversarial review rounds | 9 (all findings fixed & reproduction-verified; round 5 forced a redesign) |
+| Tests | 376, keyless & offline |
+| External adversarial review rounds | 10 (all findings fixed & reproduction-verified; round 5 forced a redesign, round 10 closed a lineage-coverage binding gap) |
 | Deployed dashboard deps | 3 (`streamlit`, `pandas`, `plotly`) |
